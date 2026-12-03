@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pong2.0</title>
+<style>
+:root{--bg:#000;--fg:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#000;--fg:#fff}}
+:root[data-theme="dark"]{--bg:#000;--fg:#fff}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:Arial,Helvetica,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;user-select:none;-webkit-user-select:none}
+h1{margin:0;font-size:1.3rem;font-weight:normal}
+#wrap{position:relative;width:min(94vw,calc((100dvh - 190px) * 2 / 3),480px)}
+canvas{width:100%;aspect-ratio:2/3;background:#000;border:2px solid var(--fg);touch-action:none;display:block;box-sizing:border-box}
+#ov{position:absolute;inset:0;background:rgba(0,0,0,.94);display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:10px;box-sizing:border-box;text-align:center;font-size:.9rem;overflow:auto}
+#ov.on{display:flex}
+#ov p{margin:0}
+#ov small{color:#aaa;word-break:break-word}
+button{background:#000;color:#fff;border:1px solid #fff;padding:8px 14px;font-size:1rem;font-family:inherit;border-radius:0}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+#ctrl{display:flex;gap:12px;width:100%}
+#ctrl button{flex:1;height:64px;font-size:2rem;touch-action:none;-webkit-tap-highlight-color:transparent}
+#ctrl button.on{background:#fff;color:#000}
+#menu{background:none;border:none;text-decoration:underline;font-size:.9rem;padding:2px}
+</style>
+</head>
+<body>
+<h1>Pong2.0</h1>
+<div id="wrap">
+ <canvas id="c" width="400" height="600"></canvas>
+ <div id="ov"></div>
+</div>
+<div id="wrap2" style="width:min(94vw,calc((100dvh - 190px) * 2 / 3),480px)">
+ <div id="ctrl"><button id="bl">◀</button><button id="br">▶</button></div>
+</div>
+<div class="row"><button id="menu">Zu zweit spielen</button><button id="rankedBtn">Ranked / Rangliste</button></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d'),ov=document.getElementById('ov'),menuBtn=document.getElementById('menu');
+const W=400,H=600,BASE=70,PW=10;
+const SUPABASE_URL='https://sqmxmdmabrnyngmqkzvq.supabase.co';
+const SUPABASE_KEY='sb_publishable_JnRrDWO0ZXYuEYmgdcCdhw_sn66XIvi';
+const sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+let currentUser=null;
+
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+let S,R=null,myC=W/2,keys={},pause=0,itemT=300,t1=0,t2=0,role='solo',prevRole=null,gy=null,lastRx=0;
+let pc=null,dc=null,pairTimer=0,peer=null;
+
+/* ---------- Spiel ---------- */
+/* Spieler 1 (Host/Solo) unten, Spieler 2 (Gast/KI) oben. Gast sieht das Feld um 180° gedreht. */
+function serve(d){S.bx=W/2;S.by=H/2;S.vy=-4*d;S.vx=Math.random()*4-2;S.last=d<0?2:1}
+function init(){S={x1:W/2-BASE/2,x2:W/2-BASE/2,h1:BASE,h2:BASE,bx:W/2,by:H/2,vx:0,vy:0,s1:0,s2:0,item:null,last:1};itemT=300;t1=t2=0;pause=0;serve(1)}
+init();
+addEventListener('keydown',e=>{keys[e.key]=true;if(e.key.startsWith('Arrow'))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.key]=false);
+const ownH=()=>role==='guest'?S.h2:S.h1;
+
+/* Knöpfe */
+const bl=document.getElementById('bl'),br=document.getElementById('br');
+function hold(btn,key){
+  const on=e=>{e.preventDefault();keys[key]=true;btn.classList.add('on')};
+  const off=e=>{keys[key]=false;btn.classList.remove('on')};
+  btn.addEventListener('pointerdown',on);
+  ['pointerup','pointerleave','pointercancel'].forEach(n=>btn.addEventListener(n,off));
+  btn.addEventListener('contextmenu',e=>e.preventDefault());
+}
+hold(bl,'ArrowLeft');hold(br,'ArrowRight');
+
+function step(){
+ if(pause>0){if(--pause===0)init();return}
+ const s=S;
+ s.x1=clamp(myC-s.h1/2,0,W-s.h1);
+ if(role==='host'&&gy!==null)s.x2=clamp(gy-s.h2/2,0,W-s.h2);
+ else{const t=s.bx-s.h2/2;s.x2=clamp(s.x2+clamp(t-s.x2,-3.4,3.4),0,W-s.h2)}
+ s.bx+=s.vx;s.by+=s.vy;
+ if(s.bx<5||s.bx>W-5)s.vx*=-1;
+ if(s.vy>0&&s.by>H-20-PW&&s.by<H-14&&s.bx>s.x1&&s.bx<s.x1+s.h1){s.vy=-Math.min(s.vy*1.06,10);s.vx+=(s.bx-(s.x1+s.h1/2))*.12;s.last=1}
+ if(s.vy<0&&s.by<20+PW&&s.by>14&&s.bx>s.x2&&s.bx<s.x2+s.h2){s.vy=Math.min(-s.vy*1.06,10);s.vx+=(s.bx-(s.x2+s.h2/2))*.12;s.last=2}
+ if(!s.item&&--itemT<=0)s.item={x:40+Math.random()*320,y:180+Math.random()*240,type:Math.random()<.5?0:1};
+ if(s.item&&Math.hypot(s.bx-s.item.x,s.by-s.item.y)<16){
+  if(s.item.type===0){if(s.last===1){s.h1=BASE*1.8;t1=480}else{s.h2=BASE*1.8;t2=480}}
+  else{if(s.last===1){s.h2=BASE*.5;t2=480}else{s.h1=BASE*.5;t1=480}}
+  s.item=null;itemT=360;
+ }
+ if(t1>0&&--t1===0)s.h1=BASE;
+ if(t2>0&&--t2===0)s.h2=BASE;
+ if(s.by>H){s.s2++;serve(1)}
+ if(s.by<0){s.s1++;serve(-1)}
+ if(s.s1>=5||s.s2>=5)pause=90;
+}
+function draw(){
+ x.setTransform(1,0,0,1,0,0);
+ x.clearRect(0,0,W,H);x.fillStyle='#fff';
+ x.save();
+ if(role==='guest'){x.translate(W,H);x.rotate(Math.PI)}
+ for(let i=0;i<W;i+=24)x.fillRect(i,H/2-2,14,4);
+ x.fillRect(S.x1,H-20-PW,S.h1,PW);x.fillRect(S.x2,20,S.h2,PW);
+ x.beginPath();x.arc(S.bx,S.by,6,0,7);x.fill();
+ if(S.item){x.fillStyle=S.item.type===0?'#2ecc40':'#ff4136';x.fillRect(S.item.x-9,S.item.y-9,18,18)}
+ x.restore();
+ x.fillStyle='#fff';x.font='36px Arial, sans-serif';x.textAlign='center';
+ const g=role==='guest';
+ x.fillText(g?S.s1:S.s2,40,H/2-14);x.fillText(g?S.s2:S.s1,40,H/2+44);
+}
+
+function send(v){
+  try{if(dc&&dc.open)dc.send(v)}catch(e){}
+}
+(function loop(){
+  if(role!==prevRole){prevRole=role;if(role!=='guest')init()}
+  if(keys.ArrowLeft)myC-=6;if(keys.ArrowRight)myC+=6;
+  myC=clamp(myC,ownH()/2,W-ownH()/2);
+  if(role==='guest'){
+    if(R){
+      const k=clamp((Date.now()-R.t)/16.7,0,5);
+      S={x1:R.x1,x2:W-myC-R.h2/2,h1:R.h1,h2:R.h2,bx:clamp(R.bx+R.vx*k,5,W-5),by:R.by+R.vy*k,vx:R.vx,vy:R.vy,s1:R.s1,s2:R.s2,item:R.item}
+    }
+    send(String(Math.round((W-myC)*10)/10));
+  }else{
+    step();
+    if(role==='host'){
+      const s=S;
+      send(JSON.stringify([s.x1,s.x2,s.h1,s.h2,s.bx,s.by,s.s1,s.s2,s.item?[s.item.x,s.item.y,s.item.type]:0,s.vx,s.vy]))
+    }
+  }
+  if(role!=='solo'&&Date.now()-lastRx>3000)lost('Verbindung verloren.');
+  draw();requestAnimationFrame(loop);
+})();
+
+/* ---------- Online-Verbindung über PeerJS ---------- */
+function el(h){ov.innerHTML=h;ov.classList.add('on')}
+function msg(t,btns,small){
+  el('<p></p><small></small><div class="row"></div>');
+  ov.querySelector('p').textContent=t;
+  ov.querySelector('small').textContent=small||'';
+  const r=ov.querySelector('.row');
+  (btns||[]).forEach(([l,f])=>{
+    const b=document.createElement('button');b.textContent=l;b.onclick=f;r.appendChild(b)
+  })
+}
+function closeConn(){
+  clearTimeout(pairTimer);
+  try{if(dc)dc.close()}catch(e){}
+  try{if(peer)peer.destroy()}catch(e){}
+  dc=null;peer=null;role='solo';gy=null;R=null;
+}
+function lost(t){
+  closeConn();menuBtn.style.display='';
+  msg(t,[['Neu verbinden',menuOpen],['Allein spielen',()=>ov.classList.remove('on')]]);
+}
+function setupDc(ch,asRole){
+  dc=ch;
+  ch.on('open',()=>{
+    clearTimeout(pairTimer);lastRx=Date.now();role=asRole;gy=null;R=null;
+    ov.classList.remove('on');menuBtn.style.display='none';
+  });
+  ch.on('data',data=>{
+    lastRx=Date.now();
+    if(role==='host'){
+      const v=parseFloat(data);if(isFinite(v))gy=v;
+    }else if(role==='guest'){
+      try{
+        const a=JSON.parse(data);
+        R={t:Date.now(),x1:a[0],h1:a[2],h2:a[3],bx:a[4],by:a[5],s1:a[6],s2:a[7],item:a[8]?{x:a[8][0],y:a[8][1],type:a[8][2]}:null,vx:a[9]||0,vy:a[10]||0}
+      }catch(_){}
+    }
+  });
+  ch.on('close',()=>{if(role!=='solo')lost('Verbindung getrennt.')});
+  ch.on('error',e=>{if(role!=='solo')lost('Verbindungsfehler: '+(e.message||'Unbekannter Fehler'))});
+}
+function menuOpen(){
+  closeConn();
+  if(typeof Peer!=='function'){
+    msg('PeerJS konnte nicht geladen werden. Prüfe deine Internetverbindung und lade die Seite neu.',[['Zurück',()=>ov.classList.remove('on')]]);
+    return
+  }
+  msg('Zu zweit spielen: Beide Handys brauchen Internet. Ein gemeinsames WLAN ist nicht nötig.',
+    [['Spiel erstellen',hostStart],['Beitreten',guestStart],['Zurück',()=>ov.classList.remove('on')]]);
+}
+menuBtn.onclick=menuOpen;
+
+document.getElementById('rankedBtn').onclick=rankedHome;
+
+async function refreshUser(){
+  const {data}=await sb.auth.getSession();
+  currentUser=data.session?.user||null;
+}
+function rankedHome(){
+  refreshUser().then(()=>{
+    el('<p>Ranked & globale Rangliste</p><div id="rankedInfo"></div><div class="row"><button id="showBoard">Rangliste ansehen</button><button id="accountAction"></button><button id="rankBack">Zurück</button></div>');
+    const info=ov.querySelector('#rankedInfo');
+    const action=ov.querySelector('#accountAction');
+    if(currentUser){
+      info.textContent='Angemeldet als '+(currentUser.user_metadata?.username||currentUser.email);
+      action.textContent='Abmelden';
+      action.onclick=async()=>{await sb.auth.signOut();currentUser=null;rankedHome()};
+    }else{
+      info.textContent='Melde dich an oder erstelle einen Account, um Ranked zu nutzen.';
+      action.textContent='Anmelden / Registrieren';
+      action.onclick=accountScreen;
+    }
+    ov.querySelector('#showBoard').onclick=showLeaderboard;
+    ov.querySelector('#rankBack').onclick=()=>ov.classList.remove('on');
+  });
+}
+function accountScreen(){
+  el('<p>Spielerkonto</p><input id="authEmail" type="email" autocomplete="email" placeholder="E-Mail" style="width:92%;padding:10px;background:#000;color:#fff;border:1px solid #fff;box-sizing:border-box"><input id="authPassword" type="password" autocomplete="current-password" placeholder="Passwort (mind. 6 Zeichen)" style="width:92%;padding:10px;background:#000;color:#fff;border:1px solid #fff;box-sizing:border-box"><input id="authUsername" autocomplete="username" maxlength="16" placeholder="Spielername (bei Registrierung)" style="width:92%;padding:10px;background:#000;color:#fff;border:1px solid #fff;box-sizing:border-box"><div class="row"><button id="signUp">Registrieren</button><button id="signIn">Anmelden</button><button id="authBack">Zurück</button></div><small id="authMessage">Spielername: 3–16 Zeichen, Buchstaben, Zahlen oder _</small>');
+  const status=ov.querySelector('#authMessage');
+  const val=id=>ov.querySelector('#'+id).value.trim();
+  ov.querySelector('#signUp').onclick=async()=>{
+    const email=val('authEmail'),password=val('authPassword'),username=val('authUsername');
+    if(!email||password.length<6||!/^[A-Za-z0-9_]{3,16}$/.test(username)){
+      status.textContent='Bitte E-Mail, Passwort (mind. 6 Zeichen) und gültigen Spielernamen eingeben.';return;
+    }
+    status.textContent='Account wird erstellt …';
+    const {data,error}=await sb.auth.signUp({email,password,options:{data:{username}}});
+    if(error){status.textContent=error.message;return}
+    currentUser=data.user;
+    status.textContent=data.session?'Account erstellt!':'Account erstellt. Bitte bestätige zuerst deine E-Mail und melde dich danach an.';
+  };
+  ov.querySelector('#signIn').onclick=async()=>{
+    const email=val('authEmail'),password=val('authPassword');
+    if(!email||!password){status.textContent='Bitte E-Mail und Passwort eingeben.';return}
+    status.textContent='Anmeldung läuft …';
+    const {data,error}=await sb.auth.signInWithPassword({email,password});
+    if(error){status.textContent=error.message;return}
+    currentUser=data.user;rankedHome();
+  };
+  ov.querySelector('#authBack').onclick=rankedHome;
+}
+async function showLeaderboard(){
+  el('<p>🏆 Globale Rangliste</p><small id="boardStatus">Lade Rangliste …</small><div id="boardRows" style="width:100%;text-align:left"></div><div class="row"><button id="boardRefresh">Aktualisieren</button><button id="boardBack">Zurück</button></div>');
+  ov.querySelector('#boardRefresh').onclick=showLeaderboard;
+  ov.querySelector('#boardBack').onclick=rankedHome;
+  const status=ov.querySelector('#boardStatus'),rows=ov.querySelector('#boardRows');
+  const {data,error}=await sb.from('profiles').select('username,rating,wins,losses').order('rating',{ascending:false}).order('wins',{ascending:false}).limit(100);
+  if(error){status.textContent='Fehler beim Laden: '+error.message;return}
+  status.textContent=data.length?'Top '+data.length+' Spieler':'Noch keine Spieler in der Rangliste.';
+  data.forEach((p,i)=>{
+    const line=document.createElement('div');
+    line.style.cssText='display:flex;justify-content:space-between;gap:8px;padding:5px 2px;border-bottom:1px solid #444;font-size:.85rem';
+    const name=document.createElement('span');name.textContent=(i+1)+'. '+p.username;
+    const score=document.createElement('span');score.textContent=p.rating+' ELO · '+p.wins+' S';
+    line.append(name,score);rows.appendChild(line);
+  });
+}
+
+
+function hostStart(){
+  closeConn();
+  msg('Spielraum wird erstellt …',[]);
+  try{
+    const code=String(Math.floor(1000+Math.random()*9000));
+    peer=new Peer('pong-'+code);
+    peer.on('open',()=>{
+      peer.on('connection',ch=>setupDc(ch,'host'));
+      el('<p>Dein Raumcode:</p><h1 style="font-size:2.4rem;letter-spacing:5px"></h1><p>Gib diesen Code deinem Freund.</p><div class="row"><button id="share">Code teilen</button><button id="cancel">Abbrechen</button></div><small>Warte auf den zweiten Spieler …</small>');
+      ov.querySelector('h1').textContent=code;
+      document.getElementById('share').onclick=()=>{
+        const txt='Mein Pong-Raumcode: '+code;
+        if(navigator.share)navigator.share({text:txt}).catch(()=>{});
+        else if(navigator.clipboard)navigator.clipboard.writeText(code).then(()=>alert('Code kopiert: '+code)).catch(()=>alert('Dein Code: '+code));
+        else alert('Dein Code: '+code);
+      };
+      document.getElementById('cancel').onclick=menuOpen;
+      pairTimer=setTimeout(()=>{if(role==='solo')lost('Niemand ist beigetreten. Versuche es erneut.')},120000);
+    });
+    peer.on('error',e=>{
+      if(e.type==='unavailable-id'){hostStart();return}
+      msg('Server-Verbindung fehlgeschlagen.',[['Nochmal',hostStart],['Zurück',menuOpen]],e.message||e.type);
+    });
+  }catch(e){msg('Fehler beim Erstellen.',[['Nochmal',hostStart],['Zurück',menuOpen]],e.message||String(e))}
+}
+function guestStart(){
+  el('<p>Gib den vierstelligen Raumcode ein.</p><input id="roomcode" inputmode="numeric" maxlength="4" placeholder="z. B. 4821" style="width:92%;padding:12px;background:#000;color:#fff;border:1px solid #fff;font-size:1.2rem;text-align:center"><div class="row"><button id="join">Beitreten</button><button id="cancel">Abbrechen</button></div>');
+  document.getElementById('cancel').onclick=menuOpen;
+  document.getElementById('join').onclick=()=>{
+    const code=document.getElementById('roomcode').value.trim();
+    if(!/^\d{4}$/.test(code)){alert('Bitte einen vierstelligen Code eingeben.');return}
+    closeConn();
+    msg('Verbinde mit Raum '+code+' …',[]);
+    try{
+      peer=new Peer();
+      peer.on('open',()=>{
+        const ch=peer.connect('pong-'+code,{reliable:false});
+        setupDc(ch,'guest');
+        pairTimer=setTimeout(()=>{if(role==='solo')lost('Raum nicht gefunden oder Host nicht erreichbar.')},20000);
+      });
+      peer.on('error',e=>{
+        if(role==='solo')msg('Verbindung fehlgeschlagen.',[['Nochmal',guestStart],['Zurück',menuOpen]],e.message||e.type);
+      });
+    }catch(e){msg('Fehler beim Beitreten.',[['Nochmal',guestStart],['Zurück',menuOpen]],e.message||String(e))}
+  };
+}
+</script>
+</body>
+</html>
