@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Raumschiff-Duell</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🚀</text></svg>">
+<style>
+:root{color-scheme:dark;--bg:#070b1a;--fg:#e8eeff;--me:#4fd8ff;--foe:#ff6a5a;--mut:#8a97c4;--btn:#16204a;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px);height:100%}
+body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none}
+#app{height:100%;display:flex;flex-direction:column}
+#hud{padding:8px 12px;font-size:15px;display:flex;justify-content:space-between;gap:8px}
+#hud b{font-weight:600}
+#stage{flex:1;min-height:0;position:relative}
+canvas{position:absolute;inset:0}
+#again{position:absolute;left:50%;top:58%;transform:translateX(-50%);padding:12px 22px;font-size:17px;border:0;border-radius:12px;background:var(--me);color:#05202b;display:none}
+#ctl{display:flex;gap:10px;padding:10px 12px 12px}
+#ctl button{flex:1;height:64px;font-size:26px;border:0;border-radius:16px;background:var(--btn);color:var(--fg);touch-action:none}
+#ctl #fire{flex:2;background:var(--foe);color:#2a0905;font-size:20px;font-weight:700}
+#ctl button:active{filter:brightness(1.3)}
+#panel{position:fixed;inset:0;z-index:10;background:var(--bg);display:flex;flex-direction:column;justify-content:center;gap:12px;padding:24px;padding-top:calc(24px + env(safe-area-inset-top,0px));overflow:auto;touch-action:auto}
+#panel h2{margin:0 0 4px;font-size:24px}
+#panel p{margin:0;color:var(--mut);font-size:15px;line-height:1.4}
+#panel button{padding:14px;font-size:17px;border:0;border-radius:12px;background:var(--me);color:#05202b;font-weight:600;margin-top:4px;width:100%}
+#panel #join{background:var(--btn);color:var(--fg)}
+#panel textarea{width:100%;box-sizing:border-box;font:12px/1.3 ui-monospace,monospace;padding:10px;border-radius:10px;border:1px solid var(--mut);background:#0b1230;color:var(--fg);user-select:text;-webkit-user-select:text;margin-top:6px}
+#panel div{display:flex;flex-direction:column}
+#err{color:var(--foe)!important}
+[hidden]{display:none!important}
+#big{font:700 56px/1.1 ui-monospace,monospace;letter-spacing:.15em;text-align:center;padding:18px 0;color:var(--me)}
+#panel input{width:100%;box-sizing:border-box;font:700 40px ui-monospace,monospace;letter-spacing:.2em;text-align:center;padding:12px;border-radius:12px;border:1px solid var(--mut);background:#0b1230;color:var(--fg);text-transform:uppercase;user-select:text;-webkit-user-select:text}
+#panel #back{background:transparent;color:var(--mut);border:1px solid var(--mut);font-weight:500}
+</style>
+</head>
+<body>
+<div id="panel">
+  <h2>🚀 Raumschiff-Duell</h2>
+  <div id="s0"><p>Zwei Spieler. Einer startet ein Spiel und bekommt einen 4-stelligen Code, der andere gibt ihn ein.</p><button id="host">Neues Spiel starten</button><button id="join">Spiel beitreten</button></div>
+  <div id="s1" hidden><p id="t1"></p><div id="big">····</div><button id="copy">Code teilen</button></div>
+  <div id="s2" hidden><p>Gib den 4-stelligen Code deines Freundes ein:</p><input id="in" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false"><button id="go">Verbinden</button></div>
+  <button id="back" hidden>← Zurück</button>
+  <p id="err"></p>
+</div>
+<div id="app">
+  <div id="hud"><span id="hme"></span><span id="hfoe"></span></div>
+  <div id="stage"><canvas id="c"></canvas><button id="again">Nochmal!</button></div>
+  <div id="ctl"><button id="bl">◀</button><button id="fire">FEUER</button><button id="br">▶</button></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const W=360,H=600,SY=540,MAXHP=5;
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),stage=document.getElementById('stage');
+let sc=1,ox=0,oy=0,dpr=1,rw=0;
+function resize(){const r=stage.getBoundingClientRect();dpr=devicePixelRatio||1;rw=r.width;
+cv.width=r.width*dpr;cv.height=r.height*dpr;cv.style.width=r.width+'px';cv.style.height=r.height+'px';
+sc=Math.min(r.width/W,r.height/H);ox=(r.width-W*sc)/2;oy=(r.height-H*sc)/2}
+addEventListener('resize',resize);resize();
+
+let x=180,tx=180,hp=MAXHP,R=0,bul=[],hits=[],hitSet=new Set(),cool=0,flash=0,ex=180,
+room=null,lastSend=0,dir=0,kdir=0,fire=false,kfire=false,last=0,hudTxt='';
+const stars=Array.from({length:45},()=>[Math.random()*W,Math.random()*H,Math.random()*1.5+.5]);
+
+function reset(){hp=MAXHP;bul=[];hits=[];hitSet.clear();flash=0;cool=.4}
+const hearts=n=>'♥'.repeat(Math.max(0,n))+'♡'.repeat(Math.max(0,MAXHP-n));
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+
+// Steuerung
+function hold(id,on,off){const el=document.getElementById(id);
+el.addEventListener('pointerdown',e=>{e.preventDefault();on()});
+['pointerup','pointercancel','pointerleave'].forEach(t=>el.addEventListener(t,off))}
+hold('bl',()=>dir=-1,()=>{if(dir<0)dir=0});
+hold('br',()=>dir=1,()=>{if(dir>0)dir=0});
+hold('fire',()=>fire=true,()=>fire=false);
+function drag(e){const r=stage.getBoundingClientRect();tx=clamp((e.clientX-r.left-ox)/sc,18,W-18)}
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);drag(e)});
+cv.addEventListener('pointermove',e=>{if(e.buttons||e.pointerType==='touch')drag(e)});
+addEventListener('keydown',e=>{if(e.key==='ArrowLeft'||e.key==='a')kdir=-1;if(e.key==='ArrowRight'||e.key==='d')kdir=1;if(e.key===' '&&e.target.tagName!=='TEXTAREA'){kfire=true;e.preventDefault()}});
+addEventListener('keyup',e=>{if(e.key==='ArrowLeft'||e.key==='a'||e.key==='ArrowRight'||e.key==='d')kdir=0;if(e.key===' ')kfire=false});
+const again=document.getElementById('again');
+again.addEventListener('click',()=>{R++;reset()});
+
+function drawShip(px,py,col,d){ctx.fillStyle=col;ctx.beginPath();
+ctx.moveTo(px,py+d*20);ctx.lineTo(px+15,py-d*13);ctx.lineTo(px+5,py-d*8);ctx.lineTo(px-5,py-d*8);ctx.lineTo(px-15,py-d*13);ctx.closePath();ctx.fill();
+ctx.fillStyle='rgba(255,255,255,.85)';ctx.beginPath();ctx.arc(px,py+d*2,3.5,0,7);ctx.fill()}
+
+function loop(t){
+const dt=Math.min(.05,(t-last)/1000||0);last=t;
+const opp=room?room.peers().find(p=>!p.isMe&&p.kind==='viewer'):null;
+const pr=opp?opp.presence:null;
+if(pr&&typeof pr.r==='number'&&pr.r>R){R=pr.r;reset()}
+const foeHp=pr&&typeof pr.hp==='number'?pr.hp:MAXHP;
+const over=hp<=0||(pr&&foeHp<=0);
+
+// bewegen
+const d=dir||kdir;if(d)tx=clamp(x+d*80,18,W-18);
+x+=clamp(tx-x,-380*dt,380*dt);
+
+// schießen
+cool-=dt;
+if((fire||kfire)&&cool<=0&&!over&&bul.length<6){bul.push([Math.random()*1e9|0,x,SY-22]);cool=.3}
+const gone=pr&&Array.isArray(pr.hit)?new Set(pr.hit):null;
+bul=bul.filter(b=>{b[2]-=440*dt;return b[2]>-10&&!(gone&&gone.has(b[0]))});
+
+// Treffer auf mich
+if(pr&&Array.isArray(pr.b)){for(const b of pr.b){if(!Array.isArray(b))continue;
+const mx=W-b[1],my=H-b[2];
+if(!over&&!hitSet.has(b[0])&&Math.abs(mx-x)<20&&Math.abs(my-SY)<20){hp--;hitSet.add(b[0]);hits.push(b[0]);if(hits.length>12)hits.shift();flash=.25}}}
+if(pr&&typeof pr.x==='number')ex+=(W-pr.x-ex)*Math.min(1,dt*18);
+flash=Math.max(0,flash-dt);
+
+// senden
+if(room&&t-lastSend>50){lastSend=t;
+room.presence({x:Math.round(x),hp,b:bul.map(b=>[b[0],Math.round(b[1]),Math.round(b[2])]),hit:hits,r:R}).catch(()=>{})}
+
+// HUD
+const h='Du '+hearts(hp)+'|'+(pr?'Gegner '+hearts(foeHp):'Gegner –');
+if(h!==hudTxt){hudTxt=h;const[a,b]=h.split('|');document.getElementById('hme').textContent=a;document.getElementById('hfoe').textContent=b}
+
+// zeichnen
+ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#070b1a';ctx.fillRect(0,0,cv.width,cv.height);
+ctx.setTransform(dpr*sc,0,0,dpr*sc,ox*dpr,oy*dpr);
+ctx.fillStyle='#0b1230';ctx.fillRect(0,0,W,H);
+ctx.fillStyle='#fff';for(const s of stars){s[1]=(s[1]+s[2]*18*dt)%H;ctx.globalAlpha=.35+s[2]*.2;ctx.fillRect(s[0],s[1],s[2],s[2])}
+ctx.globalAlpha=1;
+ctx.strokeStyle='rgba(138,151,196,.35)';ctx.setLineDash([6,8]);ctx.beginPath();ctx.moveTo(0,H/2);ctx.lineTo(W,H/2);ctx.stroke();ctx.setLineDash([]);
+if(pr)drawShip(ex,H-SY,'#ff6a5a',1);
+if(flash>0){ctx.fillStyle='rgba(255,255,255,'+flash*3+')';ctx.beginPath();ctx.arc(x,SY,30,0,7);ctx.fill()}
+if(hp>0)drawShip(x,SY,'#4fd8ff',-1);
+ctx.fillStyle='#8af0ff';for(const b of bul){ctx.fillRect(b[1]-2,b[2]-8,4,14)}
+ctx.fillStyle='#ffb3a8';if(pr&&Array.isArray(pr.b))for(const b of pr.b){if(Array.isArray(b)&&!hitSet.has(b[0]))ctx.fillRect(W-b[1]-2,H-b[2]-6,4,14)}
+
+// Text
+let msg='';
+if(!room)msg='Noch nicht verbunden';
+else if(!pr)msg='Warte auf Mitspieler …';
+else if(hp<=0)msg='Verloren 💥';
+else if(foeHp<=0)msg='Gewonnen! 🏆';
+if(msg){ctx.fillStyle='rgba(7,11,26,.6)';ctx.fillRect(0,H/2-60,W,120);ctx.fillStyle='#e8eeff';ctx.textAlign='center';ctx.font='600 22px system-ui,sans-serif';
+msg.split('\n').forEach((l,i,a)=>ctx.fillText(l,W/2,H/2+(i-(a.length-1)/2)*30+8))}
+again.style.display=(pr&&over)?'block':'none';
+requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+
+// ---- Verbindung per 4-stelligem Code (PeerJS) ----
+const $=id=>document.getElementById(id);
+let peer=null;
+const CH='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',PRE='rsduell-';
+const err=m=>$('err').textContent=m||'';
+const rnd=()=>Array.from({length:4},()=>CH[Math.random()*CH.length|0]).join('');
+function home(){room=null;const p=peer;peer=null;if(p){try{p.destroy()}catch(_){}}
+['s1','s2','back'].forEach(i=>$(i).hidden=true);$('s0').hidden=false;$('panel').hidden=false}
+function makeRoom(c){let remote={};c.on('data',d=>{if(d&&typeof d==='object')remote=d});
+return{peers:()=>[{isMe:false,kind:'viewer',presence:remote}],
+presence:p=>{if(c.open)c.send(p);return Promise.resolve()}}}
+function bind(c){
+const opened=()=>{room=makeRoom(c);reset();$('panel').hidden=true;err('')};
+if(c.open)opened();else c.on('open',opened);
+c.on('close',()=>{if(room){home();err('Verbindung getrennt.')}});
+c.on('error',()=>{if(room){home();err('Verbindungsfehler.')}})}
+function startHost(n){const code=rnd(),p=new Peer(PRE+code);peer=p;
+p.on('open',()=>{if(peer!==p)return;$('big').textContent=code;$('t1').textContent='Sag deinem Freund diesen Code. Warte auf Mitspieler …'});
+p.on('connection',c=>{if(room){c.close();return}bind(c)});
+p.on('error',e=>{if(peer!==p)return;
+if(e.type==='unavailable-id'&&n<5){try{p.destroy()}catch(_){}startHost(n+1)}
+else err('Vermittler nicht erreichbar ('+e.type+'). Bitte später nochmal versuchen.')})}
+$('host').onclick=()=>{err('');$('s0').hidden=true;$('s1').hidden=false;$('back').hidden=false;
+$('big').textContent='····';$('t1').textContent='Verbinde mit dem Vermittler …';startHost(0)};
+$('join').onclick=()=>{err('');$('s0').hidden=true;$('s2').hidden=false;$('back').hidden=false;$('in').value='';$('in').focus()};
+$('in').oninput=e=>{e.target.value=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,4)};
+$('go').onclick=()=>{const code=$('in').value;if(code.length<4)return err('Bitte 4 Zeichen eingeben.');
+err('Verbinde …');const p=new Peer();peer=p;
+p.on('open',()=>{if(peer!==p)return;bind(p.connect(PRE+code,{serialization:'json',reliable:false}));
+setTimeout(()=>{if(peer===p&&!room)err('Keine Antwort. Stimmt der Code und läuft das Spiel beim Freund?')},10000)});
+p.on('error',e=>{if(peer!==p)return;err(e.type==='peer-unavailable'?'Code nicht gefunden.':'Fehler: '+e.type)})};
+$('back').onclick=()=>{err('');home()};
+$('copy').onclick=async()=>{const t='Raumschiff-Duell, Code: '+$('big').textContent+'  '+location.href;
+try{if(navigator.share)await navigator.share({text:t});else await navigator.clipboard.writeText(t)}catch(_){}};
+</script>
+</body>
+</html>
