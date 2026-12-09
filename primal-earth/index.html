@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#2b86c5">
+  <title>PRIMAL EARTH</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body data-input="keyboard">
+  <canvas id="game" aria-label="Spielfeld: Insel mit Palme und Spielfigur"></canvas>
+
+  <div id="joystick" aria-hidden="true">
+    <div class="joystick-base"><div class="joystick-knob"></div></div>
+  </div>
+
+  <div id="hint">
+    <span class="hint-keyboard">WASD oder Pfeiltasten zum Laufen</span>
+    <span class="hint-touch">Finger ziehen zum Laufen</span>
+  </div>
+
+  <!-- Reihenfolge wichtig: Abhängigkeiten zuerst. Kein Build-Schritt nötig. -->
+  <script src="js/config.js"></script>
+  <script src="js/input.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
